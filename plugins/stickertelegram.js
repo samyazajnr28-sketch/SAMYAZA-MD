@@ -1,135 +1,92 @@
-const delay = (time) => new Promise((res) => setTimeout(res, time));
-import fs from "fs";
-import path from "path";
-import webp from "node-webpmux";
-import crypto from "crypto";
-import { exec } from "child_process";
-var stickertelegram_default = {
-  command: "tgstk",
-  aliases: ["telegram", "tgsticker"],
-  category: "stickers",
-  description: "Download stickers from Telegram",
-  usage: ".tgstk <telegram sticker URL>",
+const TELEGRAM_STICKER_PACK_URL = /^(?:https?:\/\/)?(?:t|telegram)\.me\/addstickers\/([A-Za-z0-9_]+)\/?(?:[?#].*)?$/i;
+
+function getPackName(value) {
+  return TELEGRAM_STICKER_PACK_URL.exec(String(value || '').trim())?.[1];
+}
+
+function getLimit() {
+  const configured = Number.parseInt(process.env.TELEGRAM_STICKER_LIMIT || '30', 10);
+  return Number.isFinite(configured) ? Math.min(Math.max(configured, 1), 120) : 30;
+}
+
+async function telegramApi(token, method, params) {
+  const response = await fetch(`https://api.telegram.org/bot${token}/${method}?${new URLSearchParams(params)}`);
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.ok) {
+    throw new Error(payload?.description || `Telegram API request failed (${response.status}).`);
+  }
+  return payload.result;
+}
+
+export default {
+  command: 'tgsticker',
+  aliases: ['tgstk', 'telegramsticker'],
+  category: 'stickers',
+  description: 'Download static stickers from a public Telegram sticker pack.',
+  usage: '.tgsticker <https://t.me/addstickers/PackName>',
   async handler(sock, message, args, context) {
-    const { chatId, config, channelInfo } = context;
-    try {
-      if (!args[0]) {
-        await sock.sendMessage(chatId, {
-          text: "\u26A0\uFE0F Please enter the Telegram sticker URL!\n\nExample: .tgstk https://t.me/addstickers/Porcientoreal",
-          ...channelInfo
-        }, { quoted: message });
-        return;
-      }
-      if (!args[0].match(/(https:\/\/t.me\/addstickers\/)/gi)) {
-        await sock.sendMessage(chatId, {
-          text: "\u274C Invalid URL! Make sure it's a Telegram sticker URL.",
-          ...channelInfo
-        }, { quoted: message });
-        return;
-      }
-      const packName = args[0].replace("https://t.me/addstickers/", "");
-      const botToken = "7801479976:AAGuPL0a7kXXBYz6XUSR_ll2SR5V_W6oHl4";
-      try {
-        const response = await fetch(
-          `https://api.telegram.org/bot${botToken}/getStickerSet?name=${encodeURIComponent(packName)}`,
-          {
-            method: "GET",
-            headers: {
-              "Accept": "application/json",
-              "User-Agent": "Mozilla/5.0"
-            }
-          }
-        );
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const stickerSet = await response.json();
-        if (!stickerSet.ok || !stickerSet.result) {
-          throw new Error("Invalid sticker pack or API response");
-        }
-        await sock.sendMessage(chatId, {
-          text: `\u{1F4E6} Found ${stickerSet.result.stickers.length} stickers
-\u23F3 Starting download...`,
-          ...channelInfo
-        }, { quoted: message });
-        const tmpDir = path.join(process.cwd(), "temp");
-        if (!fs.existsSync(tmpDir)) {
-          fs.mkdirSync(tmpDir, { recursive: true });
-        }
-        let successCount = 0;
-        for (let i = 0; i < stickerSet.result.stickers.length; i++) {
-          try {
-            const sticker = stickerSet.result.stickers[i];
-            const fileId = sticker.file_id;
-            const fileInfo = await fetch(
-              `https://api.telegram.org/bot${botToken}/getFile?file_id=${fileId}`
-            );
-            if (!fileInfo.ok) continue;
-            const fileData = await fileInfo.json();
-            if (!fileData.ok || !fileData.result.file_path) continue;
-            const fileUrl = `https://api.telegram.org/file/bot${botToken}/${fileData.result.file_path}`;
-            const imageResponse = await fetch(fileUrl);
-            const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
-            const tempInput = path.join(tmpDir, `temp_${Date.now()}_${i}`);
-            const tempOutput = path.join(tmpDir, `sticker_${Date.now()}_${i}.webp`);
-            fs.writeFileSync(tempInput, imageBuffer);
-            const isAnimated = sticker.is_animated || sticker.is_video;
-            const ffmpegCommand = isAnimated ? `ffmpeg -i "${tempInput}" -vf "scale=512:512:force_original_aspect_ratio=decrease,fps=15,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000" -c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p -quality 75 -compression_level 6 "${tempOutput}"` : `ffmpeg -i "${tempInput}" -vf "scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000" -c:v libwebp -preset default -loop 0 -vsync 0 -pix_fmt yuva420p -quality 75 -compression_level 6 "${tempOutput}"`;
-            await new Promise((resolve, reject) => {
-              exec(ffmpegCommand, (error) => {
-                if (error) {
-                  console.error("FFmpeg error:", error);
-                  reject(error);
-                } else resolve(void 0);
-              });
-            });
-            const webpBuffer = fs.readFileSync(tempOutput);
-            const img = new webp.Image();
-            await img.load(webpBuffer);
-            const metadata = {
-              "sticker-pack-id": crypto.randomBytes(32).toString("hex"),
-              "sticker-pack-name": config.packname,
-              "emojis": sticker.emoji ? [sticker.emoji] : ["\u{1F916}"]
-            };
-            const exifAttr = Buffer.from([73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 65, 87, 7, 0, 0, 0, 0, 0, 22, 0, 0, 0]);
-            const jsonBuffer = Buffer.from(JSON.stringify(metadata), "utf8");
-            const exif = Buffer.concat([exifAttr, jsonBuffer]);
-            exif.writeUIntLE(jsonBuffer.length, 14, 4);
-            img.exif = exif;
-            const finalBuffer = await img.save(null);
-            await sock.sendMessage(chatId, {
-              sticker: finalBuffer,
-              ...channelInfo
-            });
-            successCount++;
-            await delay(1e3);
-            try {
-              fs.unlinkSync(tempInput);
-              fs.unlinkSync(tempOutput);
-            } catch (err) {
-              console.error("Error cleaning up temp files:", err);
-            }
-          } catch (err) {
-            console.error(`Error processing sticker ${i}:`, err);
-            continue;
-          }
-        }
-        await sock.sendMessage(chatId, {
-          text: `\u2705 Successfully downloaded ${successCount}/${stickerSet.result.stickers.length} stickers!`,
-          ...channelInfo
-        }, { quoted: message });
-      } catch (error) {
-        throw new Error(`Failed to process sticker pack: ${error.message}`);
-      }
-    } catch (error) {
-      console.error("Error in stickertelegram command:", error);
+    const chatId = context.chatId || message.key.remoteJid;
+    const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+    const packName = getPackName(args[0]);
+
+    if (!token) {
       await sock.sendMessage(chatId, {
-        text: "\u274C Failed to process Telegram stickers!\nMake sure:\n1. The URL is correct\n2. The sticker pack exists\n3. The sticker pack is public",
-        ...channelInfo
+        text: 'Telegram stickers are not configured. Set TELEGRAM_BOT_TOKEN, then restart the bot.'
+      }, { quoted: message });
+      return;
+    }
+    if (!packName) {
+      await sock.sendMessage(chatId, {
+        text: 'Send a public Telegram sticker-pack link.\nExample: .tgsticker https://t.me/addstickers/PackName'
+      }, { quoted: message });
+      return;
+    }
+
+    try {
+      const stickerSet = await telegramApi(token, 'getStickerSet', { name: packName });
+      const stickers = stickerSet.stickers || [];
+      const limit = getLimit();
+      const selected = stickers.slice(0, limit);
+      let sent = 0;
+      let unsupported = 0;
+      let failed = 0;
+
+      await sock.sendMessage(chatId, {
+        text: `Found ${stickers.length} sticker(s). Downloading ${selected.length}${stickers.length > limit ? ` (limit: ${limit})` : ''}…`
+      }, { quoted: message });
+
+      for (const sticker of selected) {
+        // Telegram's animated (.tgs) and video (.webm) stickers are not
+        // WebP files, which WhatsApp cannot accept as stickers directly.
+        if (sticker.is_animated || sticker.is_video) {
+          unsupported += 1;
+          continue;
+        }
+        try {
+          const file = await telegramApi(token, 'getFile', { file_id: sticker.file_id });
+          const download = await fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`);
+          if (!download.ok) throw new Error(`Download failed (${download.status}).`);
+          const buffer = Buffer.from(await download.arrayBuffer());
+          if (!buffer.length) throw new Error('Downloaded sticker was empty.');
+          await sock.sendMessage(chatId, { sticker: buffer });
+          sent += 1;
+        } catch (error) {
+          console.error(`Telegram sticker download failed for ${sticker.file_id}:`, error.message);
+          failed += 1;
+        }
+      }
+
+      const summary = [
+        `Done: ${sent}/${selected.length} sticker(s) sent.`,
+        unsupported ? `${unsupported} animated/video sticker(s) skipped (WhatsApp requires WebP).` : '',
+        failed ? `${failed} sticker(s) could not be downloaded.` : ''
+      ].filter(Boolean).join('\n');
+      await sock.sendMessage(chatId, { text: summary }, { quoted: message });
+    } catch (error) {
+      console.error('Telegram sticker command failed:', error);
+      await sock.sendMessage(chatId, {
+        text: `Could not download that Telegram sticker pack: ${error.message}`
       }, { quoted: message });
     }
   }
-};
-export {
-  stickertelegram_default as default
 };

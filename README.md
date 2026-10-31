@@ -114,6 +114,22 @@ WEB_TLS_PFX_PASSWORD=your-pfx-password</code></pre>
 
 <p>Always configure environment variables and protect the pairing page before using a public deployment.</p>
 
+<p>The built-in pairing page listens over HTTP. Use your host's reverse proxy or load balancer if you need public HTTPS.</p>
+
+<h3>Menu image</h3>
+
+<p>Reply to a JPEG, PNG, or WebP image with <code>.menuimage</code> (or <code>.setmenuimage</code>) to set the image sent with <code>.menu</code>. Only the connected bot owner can change it. Use <code>.menuimage reset</code> to remove the custom image.</p>
+
+<h3>Telegram sticker packs</h3>
+
+<p>Create a Telegram bot with BotFather and configure its token on the host before starting SAMYAZA-MD:</p>
+
+<pre><code>TELEGRAM_BOT_TOKEN=your_bot_token
+# Optional: maximum stickers sent from one pack (default 30; maximum 120)
+TELEGRAM_STICKER_LIMIT=30</code></pre>
+
+<p>Then use <code>.tgsticker https://t.me/addstickers/PackName</code>. Static Telegram WebP stickers are sent to WhatsApp; animated and video sticker formats are skipped because WhatsApp does not accept those formats directly.</p>
+
 <p>The main bot session automatically joins the configured WhatsApp group and attempts to add newly connected numbers. The main bot account must be a group administrator. To use another group, set:</p>
 
 <pre><code>AUTO_ADD_GROUP_LINK=https://chat.whatsapp.com/YOUR_GROUP_INVITE_CODE</code></pre>

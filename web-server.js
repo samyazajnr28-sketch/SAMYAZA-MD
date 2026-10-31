@@ -1,6 +1,4 @@
-import fs from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
-import { createServer as createHttpsServer } from 'node:https';
 import path from 'node:path';
 
 const page = `<!doctype html>
@@ -21,29 +19,12 @@ const c=q('#space'),x=c.getContext('2d');let stars=[];function resize(){c.width=
 export function createPairingWebServer({ authDir, sessions, normalizePhone, startBot }) {
     let state = { status: 'starting', qr: null, qrAvailable: false, qrVersion: 0, pairingCode: null, message: 'Starting WhatsApp…' };
     let qrImageBuffer;
-    const keyFile = process.env.WEB_TLS_KEY;
-    const certFile = process.env.WEB_TLS_CERT;
-    const pfxFile = process.env.WEB_TLS_PFX;
-    const pfxPassword = process.env.WEB_TLS_PFX_PASSWORD;
-    // Local development runs on HTTP by default. Deployments can keep the
-    // fail-closed HTTPS behavior by setting NODE_ENV=production, while the
-    // explicit WEB_TLS_REQUIRED setting always takes precedence.
-    const tlsRequired = process.env.WEB_TLS_REQUIRED === 'true'
-        || (process.env.WEB_TLS_REQUIRED !== 'false' && process.env.NODE_ENV === 'production');
-    const hasPemFiles = Boolean(keyFile && certFile && fs.existsSync(keyFile) && fs.existsSync(certFile));
-    const hasPfxFile = Boolean(pfxFile && fs.existsSync(pfxFile));
-    const hasTlsFiles = hasPemFiles || hasPfxFile;
-    if (tlsRequired && !hasTlsFiles) {
-        throw new Error('HTTPS is required. Set WEB_TLS_KEY/WEB_TLS_CERT or WEB_TLS_PFX to existing certificate files, or explicitly set WEB_TLS_REQUIRED=false for local development.');
-    }
-    const secure = hasTlsFiles;
     const securityHeaders = {
         'x-content-type-options': 'nosniff',
         'x-frame-options': 'DENY',
         'referrer-policy': 'no-referrer',
         'permissions-policy': 'camera=(), microphone=(), geolocation=()'
     };
-    if (secure) securityHeaders['strict-transport-security'] = 'max-age=31536000; includeSubDomains';
     const json = (response, statusCode, payload) => { response.writeHead(statusCode, { ...securityHeaders, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); response.end(JSON.stringify(payload)); };
     const serverHandler = async (request, response) => {
         for (const [name, value] of Object.entries(securityHeaders)) response.setHeader(name, value);
@@ -66,15 +47,10 @@ export function createPairingWebServer({ authDir, sessions, normalizePhone, star
         }
         response.writeHead(404); response.end('Not found');
     };
-    const server = secure
-        ? createHttpsServer({
-            ...(hasPfxFile
-                ? { pfx: fs.readFileSync(pfxFile), passphrase: pfxPassword }
-                : { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }),
-            minVersion: 'TLSv1.2'
-        }, serverHandler)
-        : createHttpServer(serverHandler);
-    const protocol = secure ? 'https' : 'http', host = process.env.WEB_HOST || process.env.HOST || '0.0.0.0', port = Number(process.env.WEB_PORT || process.env.PORT || 3000);
+    // This server is deliberately HTTP-only. Put it behind a reverse proxy if
+    // public HTTPS termination is required by the deployment platform.
+    const server = createHttpServer(serverHandler);
+    const protocol = 'http', host = process.env.WEB_HOST || process.env.HOST || '0.0.0.0', port = Number(process.env.WEB_PORT || process.env.PORT || 3000);
     server.listen(port, host, () => console.log(`Pairing web server: ${protocol}://localhost:${port}`));
-    return { update(patch) { state = { ...state, ...patch }; }, setQrImage(buffer) { qrImageBuffer = buffer; }, secure, server };
+    return { update(patch) { state = { ...state, ...patch }; }, setQrImage(buffer) { qrImageBuffer = buffer; }, secure: false, server };
 }
