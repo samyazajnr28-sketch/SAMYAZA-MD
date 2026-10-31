@@ -25,7 +25,11 @@ export function createPairingWebServer({ authDir, sessions, normalizePhone, star
     const certFile = process.env.WEB_TLS_CERT;
     const pfxFile = process.env.WEB_TLS_PFX;
     const pfxPassword = process.env.WEB_TLS_PFX_PASSWORD;
-    const tlsRequired = process.env.WEB_TLS_REQUIRED !== 'false';
+    // Local development runs on HTTP by default. Deployments can keep the
+    // fail-closed HTTPS behavior by setting NODE_ENV=production, while the
+    // explicit WEB_TLS_REQUIRED setting always takes precedence.
+    const tlsRequired = process.env.WEB_TLS_REQUIRED === 'true'
+        || (process.env.WEB_TLS_REQUIRED !== 'false' && process.env.NODE_ENV === 'production');
     const hasPemFiles = Boolean(keyFile && certFile && fs.existsSync(keyFile) && fs.existsSync(certFile));
     const hasPfxFile = Boolean(pfxFile && fs.existsSync(pfxFile));
     const hasTlsFiles = hasPemFiles || hasPfxFile;
