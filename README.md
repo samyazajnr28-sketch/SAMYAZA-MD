@@ -45,12 +45,12 @@
 </p>
 
 <ol>
-  <li>Choose <strong>QR code</strong> and scan it from WhatsApp → Linked devices → Link a device.</li>
+  <li>Choose <strong>QR code</strong>, select <strong>Start with QR code</strong>, then scan it from WhatsApp → Linked devices → Link a device. The QR is also printed in the server terminal.</li>
   <li>Or choose <strong>Pairing code</strong>, enter your international phone number, and use the returned code.</li>
   <li>After WhatsApp connects, copy the generated <code>SESSION_ID</code> and add it as an environment variable on the host running the bot.</li>
 </ol>
 
-<p><strong>Users do not need to run any terminal commands.</strong> The bot owner or server administrator must keep the server online and share its public URL.</p>
+<p>When the server is started in an interactive terminal, its operator can also choose QR or phone-number pairing there. A previously linked WhatsApp session reconnects automatically. <strong>Web users do not need to run terminal commands.</strong> The bot owner or server administrator must keep the server online and share its public URL.</p>
 
 <p>On the pairing server, set a private <code>SESSION_ID_ACCESS_TOKEN</code> with at least 16 characters; enter it on the pairing page to reveal the ID. Set <code>SESSION_ID</code> in the bot host's environment to that generated value, then restart the bot. The first start imports it into the bot's persistent session storage. Keep the value private: it contains the WhatsApp login credentials and anyone who obtains it may control the linked account. Only use the pairing page over HTTPS and do not paste the ID into public logs, chats, or source code. If the host has persistent storage, later restarts use its updated local session.</p>
 

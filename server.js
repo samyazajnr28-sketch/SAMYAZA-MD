@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readdir, rm } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import makeWASocket, {
     DisconnectReason,
@@ -364,8 +365,8 @@ const webServer = createServer(async (request, response) => {
             const sessionKey = `account:${phoneNumber}`;
             const sessionDir = path.join(authDir, 'accounts', phoneNumber);
             webState = { ...webState, pairingCode: null, sessionId: null, message: 'Starting a new WhatsApp session…' };
-            const pairingSocket = await startBot(sessionDir, sessionKey, phoneNumber, false);
-            const code = await pairingSocket.requestPairingCode(phoneNumber);
+            await startBot(sessionDir, sessionKey, phoneNumber, false, 'pairing');
+            const code = await waitForPairingCode(sessionKey);
             webState = { ...webState, pairingCode: code, message: 'Enter this code in WhatsApp → Linked devices → Link with phone number.' };
             sendJson(response, 200, { code, message: webState.message });
         } catch (error) {
@@ -389,11 +390,11 @@ if (process.env.LEGACY_WEB_SERVER === 'true') {
     webServer.listen(webPort, webHost, () => console.log(`Legacy pairing web server: http://localhost:${webPort}`));
 }
 
-async function chooseAuthOptions(isRegistered) {
-    return { method: 'qr' };
+async function chooseAuthOptions(isRegistered, requestedMethod = 'qr') {
+    return { method: isRegistered ? 'qr' : requestedMethod };
 }
 
-async function startBot(sessionDir = authDir, sessionKey = 'default', requestedPhone = null, allowExisting = true) {
+async function startBot(sessionDir = authDir, sessionKey = 'default', requestedPhone = null, allowExisting = true, requestedMethod = 'qr') {
     // Do not execute commands from messages that were queued before this
     // socket started. This also protects reconnects from replaying old commands.
     const sessionStartedAt = Math.floor(Date.now() / 1000);
@@ -403,8 +404,9 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
         error.code = 'ALREADY_CONNECTED';
         throw error;
     }
-    const authOptions = await chooseAuthOptions(state.creds.registered);
+    const authOptions = await chooseAuthOptions(state.creds.registered, requestedMethod);
     let onlinePresenceInterval;
+    let pairingRequestAttempted = false;
     const sock = makeWASocket({
         auth: state,
         logger,
@@ -423,7 +425,8 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
     };
 
     if (sessionKey === 'default') socket = sock;
-    sessions.set(sessionKey, { sock, phoneNumber: requestedPhone, status: 'connecting' });
+    const session = { sock, phoneNumber: requestedPhone, status: 'connecting', pairingCode: null };
+    sessions.set(sessionKey, session);
     const publishSessionId = async () => {
         try {
             const sessionId = await createSessionId(sessionDir);
@@ -444,6 +447,33 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
     });
 
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+        if (qr && authOptions.method === 'pairing' && requestedPhone
+            && !state.creds.registered && !pairingRequestAttempted) {
+            pairingRequestAttempted = true;
+            try {
+                const code = await sock.requestPairingCode(requestedPhone);
+                session.pairingCode = code;
+                webState = {
+                    ...webState,
+                    status: 'pairing',
+                    pairingCode: code,
+                    message: 'Enter this code in WhatsApp → Linked devices → Link with phone number.'
+                };
+                pairingWebServer?.update(webState);
+                console.log(`WhatsApp pairing code for +${requestedPhone}: ${code}`);
+                console.log('Enter it in WhatsApp > Linked devices > Link with phone number.');
+            } catch (error) {
+                console.error('Could not generate WhatsApp pairing code:', error);
+                webState = {
+                    ...webState,
+                    status: 'disconnected',
+                    pairingCode: null,
+                    message: 'Could not generate the pairing code. Waiting for the connection to recover…'
+                };
+                pairingWebServer?.update(webState);
+            }
+        }
+
         if (qr && authOptions.method === 'qr') {
             qrImageBuffer = await QRCode.toBuffer(qr, { type: 'png', width: 360, margin: 2, errorCorrectionLevel: 'M' });
             pairingWebServer?.setQrImage(qrImageBuffer);
@@ -475,15 +505,93 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
 
         if (connection === 'close') {
             const session = sessions.get(sessionKey);
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            const disconnectReason = lastDisconnect?.error?.message || 'Unknown disconnect reason';
             qrImageBuffer = undefined;
-            webState = { ...webState, status: 'disconnected', qr: null, qrAvailable: false, pairingCode: null, message: 'WhatsApp disconnected; reconnecting…' };
+            webState = {
+                ...webState,
+                status: 'disconnected',
+                qr: null,
+                qrAvailable: false,
+                pairingCode: null,
+                message: `WhatsApp disconnected (${statusCode ?? 'unknown'}: ${disconnectReason}); reconnecting…`
+            };
             pairingWebServer?.setQrImage(undefined);
             pairingWebServer?.update(webState);
             clearInterval(onlinePresenceInterval);
             onlinePresenceInterval = undefined;
-            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            const wasAuthenticated = state.creds.registered || session?.status === 'connected';
+            if (sessionKey === 'default' && !wasAuthenticated) {
+                sessions.delete(sessionKey);
+                if ([
+                    DisconnectReason.loggedOut,
+                    DisconnectReason.badSession,
+                    DisconnectReason.multideviceMismatch
+                ].includes(statusCode)) {
+                    try {
+                        await clearAuthSession(sessionDir, sessionKey);
+                    } catch (error) {
+                        console.error('Could not clear the rejected WhatsApp session:', error);
+                        webState = { ...webState, status: 'needs_pairing', message: 'Could not clear the rejected session. Check the server logs.' };
+                        pairingWebServer?.update(webState);
+                        return;
+                    }
+                }
+                defaultSessionCanStart = true;
+                webState = {
+                    ...webState,
+                    status: 'choose_method',
+                    pairingCode: null,
+                    sessionId: null,
+                    message: `Unlinked WhatsApp connection closed (${statusCode ?? 'unknown'}: ${disconnectReason}). Choose a connection method to try again.`
+                };
+                pairingWebServer?.update(webState);
+                console.warn(
+                    `Unlinked WhatsApp connection closed (${statusCode ?? 'unknown'}: ${disconnectReason}). Choose QR or phone pairing to try again.`
+                );
+                if (process.stdin.isTTY) {
+                    setTimeout(() => promptForConnectionMethod().catch(error => {
+                        console.error('Could not prompt for another WhatsApp connection method:', error);
+                    }), 0);
+                }
+                return;
+            }
+
+            if (statusCode === DisconnectReason.loggedOut) {
+                sessions.delete(sessionKey);
+                if (!wasAuthenticated) {
+                    try {
+                        await clearAuthSession(sessionDir, sessionKey);
+                    } catch (error) {
+                        console.error('Could not clear the rejected WhatsApp pairing session:', error);
+                        webState = { ...webState, status: 'needs_pairing', message: 'Could not clear the rejected session. Check the server logs.' };
+                        pairingWebServer?.update(webState);
+                        return;
+                    }
+                    if (sessionKey === 'default') defaultSessionCanStart = true;
+                    webState = {
+                        ...webState,
+                        status: sessionKey === 'default' ? 'choose_method' : 'needs_pairing',
+                        pairingCode: null,
+                        sessionId: null,
+                        message: 'WhatsApp rejected the unlinked session. Choose a connection method and try again.'
+                    };
+                    pairingWebServer?.update(webState);
+                    console.warn('An unlinked WhatsApp session was rejected; the server remains available for another pairing attempt.');
+                    return;
+                }
+                try {
+                    await clearAuthSession(sessionDir, sessionKey);
+                } catch (error) {
+                    console.error('Could not clear the logged-out WhatsApp session:', error);
+                }
+                const phoneLabel = requestedPhone ? ` +${requestedPhone}` : '';
+                console.error(`WhatsApp logout detected${phoneLabel}. Shutting down the server.`);
+                process.exit(0);
+                return;
+            }
+
             const requiresFreshPairing = [
-                DisconnectReason.loggedOut,
                 DisconnectReason.badSession,
                 DisconnectReason.multideviceMismatch
             ].includes(statusCode);
@@ -511,16 +619,18 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
                 pairingWebServer?.setQrImage(undefined);
                 pairingWebServer?.update(webState);
                 setTimeout(() => {
-                    startBot(sessionDir, sessionKey, requestedPhone, true).catch(error => {
+                    startBot(sessionDir, sessionKey, requestedPhone, true, authOptions.method).catch(error => {
                         console.error('Could not restart cleared session:', error);
                     });
                 }, 1000);
                 return;
             }
 
-            console.warn('WhatsApp connection closed; reconnecting in 3 seconds.');
+            console.warn(
+                `WhatsApp connection closed (${statusCode ?? 'unknown'}: ${disconnectReason}); reconnecting in 3 seconds.`
+            );
             setTimeout(() => {
-                startBot(sessionDir, sessionKey, requestedPhone, true).catch(error => {
+                startBot(sessionDir, sessionKey, requestedPhone, true, authOptions.method).catch(error => {
                     console.error('Reconnect failed:', error);
                 });
             }, 3000);
@@ -575,17 +685,109 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
     return sock;
 }
 
-const pairingWebServer = createPairingWebServer({
-    authDir,
-    sessions,
-    normalizePhone,
-    startBot: (...args) => startBot(...args)
-});
-
 const sessionIdFromEnvironment = process.env.SESSION_ID;
 const defaultSessionDir = sessionIdFromEnvironment
     ? path.join(authDir, 'portable-session')
     : authDir;
+let defaultSessionStart;
+let defaultSessionCanStart = false;
+
+async function startDefaultSession(method, phoneNumber) {
+    if (!defaultSessionCanStart || sessions.has('default') || defaultSessionStart) {
+        const error = new Error('The primary WhatsApp session is not ready or has already been started.');
+        error.code = 'ALREADY_CONNECTED';
+        throw error;
+    }
+
+    defaultSessionCanStart = false;
+    defaultSessionStart = (async () => {
+        webState = {
+            ...webState,
+            status: 'connecting',
+            qr: null,
+            qrAvailable: false,
+            pairingCode: null,
+            message: method === 'qr' ? 'Starting QR connection…' : 'Requesting a phone-number pairing code…'
+        };
+        pairingWebServer?.update(webState);
+        try {
+            await startBot(defaultSessionDir, 'default', phoneNumber, true, method);
+            return { method, pairingCode: webState.pairingCode };
+        } catch (error) {
+            defaultSessionCanStart = !sessions.has('default');
+            webState = {
+                ...webState,
+                status: defaultSessionCanStart ? 'choose_method' : 'connecting',
+                message: defaultSessionCanStart
+                    ? 'Could not start WhatsApp. Choose a connection method and try again.'
+                    : 'WhatsApp connection started. Waiting for the session to settle.'
+            };
+            pairingWebServer?.update(webState);
+            throw error;
+        }
+    })();
+
+    try {
+        return await defaultSessionStart;
+    } finally {
+        defaultSessionStart = undefined;
+    }
+}
+
+async function hasRegisteredSession(sessionDir) {
+    try {
+        const credentials = JSON.parse(await readFile(path.join(sessionDir, 'creds.json'), 'utf8'));
+        return credentials.registered === true;
+    } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
+}
+
+async function waitForPairingCode(sessionKey) {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+        const session = sessions.get(sessionKey);
+        if (!session) throw new Error('WhatsApp pairing session closed before a code was generated.');
+        if (session.pairingCode) return session.pairingCode;
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('Timed out waiting for WhatsApp to generate a pairing code.');
+}
+
+async function promptForConnectionMethod() {
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+        let method;
+        while (method !== '1' && method !== '2') {
+            method = (await prompt.question('Choose WhatsApp connection: [1] QR code or [2] phone pairing code: ')).trim();
+        }
+        if (method === '1') {
+            await startDefaultSession('qr');
+            return;
+        }
+
+        let phoneNumber = '';
+        while (phoneNumber.length < 7 || phoneNumber.length > 15) {
+            phoneNumber = normalizePhone(await prompt.question('Phone number with country code (7–15 digits): '));
+            if (phoneNumber.length < 7 || phoneNumber.length > 15) {
+                console.log('Enter a valid international phone number (7–15 digits).');
+            }
+        }
+        await startDefaultSession('pairing', phoneNumber);
+    } finally {
+        prompt.close();
+    }
+}
+
+const pairingWebServer = createPairingWebServer({
+    authDir,
+    sessions,
+    normalizePhone,
+    startBot: (...args) => startBot(...args),
+    startSession: startDefaultSession,
+    waitForPairingCode
+});
 
 (async () => {
     if (sessionIdFromEnvironment) {
@@ -599,25 +801,36 @@ const defaultSessionDir = sessionIdFromEnvironment
             await restoreSessionId(sessionIdFromEnvironment, defaultSessionDir);
         }
     }
-    return startBot(defaultSessionDir)
-})()
-    .then(async () => {
-        const accountsDir = path.join(authDir, 'accounts');
-        try {
-            const entries = await readdir(accountsDir, { withFileTypes: true });
-            for (const entry of entries) {
-                if (!entry.isDirectory() || !/^\d{7,15}$/.test(entry.name)) continue;
-                startBot(
-                    path.join(accountsDir, entry.name),
-                    `account:${entry.name}`,
-                    entry.name,
-                    true
-                ).catch(error => console.error(`Could not restore account +${entry.name}:`, error));
-            }
-        } catch (error) {
-            if (error.code !== 'ENOENT') console.error('Could not restore saved accounts:', error);
+
+    if (await hasRegisteredSession(defaultSessionDir)) {
+        await startBot(defaultSessionDir);
+    } else {
+        defaultSessionCanStart = true;
+        webState = {
+            ...webState,
+            status: 'choose_method',
+            message: 'Choose QR code or phone-number pairing in this page or the server terminal.'
+        };
+        pairingWebServer.update(webState);
+        if (process.stdin.isTTY) await promptForConnectionMethod();
+    }
+
+    const accountsDir = path.join(authDir, 'accounts');
+    try {
+        const entries = await readdir(accountsDir, { withFileTypes: true });
+        for (const entry of entries) {
+            if (!entry.isDirectory() || !/^\d{7,15}$/.test(entry.name)) continue;
+            startBot(
+                path.join(accountsDir, entry.name),
+                `account:${entry.name}`,
+                entry.name,
+                true
+            ).catch(error => console.error(`Could not restore account +${entry.name}:`, error));
         }
-    })
+    } catch (error) {
+        if (error.code !== 'ENOENT') console.error('Could not restore saved accounts:', error);
+    }
+})()
     .catch(error => {
         console.error('Bot startup failed:', error);
         process.exitCode = 1;
