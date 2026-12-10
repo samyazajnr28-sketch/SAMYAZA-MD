@@ -77,6 +77,10 @@ WEB_TLS_PFX_PASSWORD=your-pfx-password</code></pre>
 
 <p>Deploy the repository to Vercel, then share the generated Vercel URL with users. The always-on pairing backend must stay online and use persistent storage for WhatsApp credentials.</p>
 
+<h3>Railway QR pairing</h3>
+
+<p>Deploy the bot as a Railway service with <code>npm start</code>, then enable its public domain. On a fresh session, Railway deployments automatically start QR pairing; open the Railway HTTPS URL to scan the QR from the pairing page. The QR is also printed in Railway deploy logs. For other headless hosts, set <code>AUTO_START_QR=true</code>. Use a Railway volume with <code>AUTH_DIR</code> if you want linked credentials to survive redeployments.</p>
+
 ## 𐃁 3. AVAILABLE MODES 𐃁
 
 <pre><code>.mode public   # everyone can use normal commands

@@ -749,6 +749,15 @@ const pairingWebServer = createPairingWebServer({
     waitForPairingCode
 });
 
+function shouldAutoStartQr() {
+    const isRailway = Boolean(
+        process.env.RAILWAY_PROJECT_ID
+        || process.env.RAILWAY_ENVIRONMENT_ID
+        || process.env.RAILWAY_SERVICE_ID
+    );
+    return process.env.AUTO_START_QR === 'true' || (!process.stdin.isTTY && isRailway);
+}
+
 (async () => {
     if (await hasRegisteredSession(defaultSessionDir)) {
         await startBot(defaultSessionDir);
@@ -760,7 +769,12 @@ const pairingWebServer = createPairingWebServer({
             message: 'Choose QR code or phone-number pairing in this page or the server terminal.'
         };
         pairingWebServer.update(webState);
-        if (process.stdin.isTTY) await promptForConnectionMethod();
+        if (shouldAutoStartQr()) {
+            console.log('Starting QR pairing automatically for this deployment.');
+            await startDefaultSession('qr');
+        } else if (process.stdin.isTTY) {
+            await promptForConnectionMethod();
+        }
     }
 
     const accountsDir = path.join(authDir, 'accounts');
