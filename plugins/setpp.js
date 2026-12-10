@@ -1,7 +1,14 @@
-import fs from "fs";
-import path from "path";
 import { downloadContentFromMessage } from "@whiskeysockets/baileys";
 import isOwnerOrSudo from "../lib/isOwner.js";
+
+function getQuotedMessage(message) {
+  let content = message.message;
+  while (content?.ephemeralMessage?.message) {
+    content = content.ephemeralMessage.message;
+  }
+  return content?.extendedTextMessage?.contextInfo?.quotedMessage;
+}
+
 var setpp_default = {
   command: "setpp",
   aliases: ["setppic", "setdp"],
@@ -19,7 +26,7 @@ var setpp_default = {
         }, { quoted: message });
         return;
       }
-      const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+      const quotedMessage = getQuotedMessage(message);
       if (!quotedMessage) {
         await sock.sendMessage(chatId, {
           text: "\u26A0\uFE0F Please reply to an image with the .setpp command!"
@@ -33,15 +40,10 @@ var setpp_default = {
         }, { quoted: message });
         return;
       }
-      const tmpDir = path.join(process.cwd(), "tmp");
-      if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
       const stream = await downloadContentFromMessage(imageMessage, "image");
       let buffer = Buffer.from([]);
       for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
-      const imagePath = path.join(tmpDir, `profile_${Date.now()}.jpg`);
-      fs.writeFileSync(imagePath, buffer);
-      await sock.updateProfilePicture(sock.user.id, { url: imagePath });
-      fs.unlinkSync(imagePath);
+      await sock.updateProfilePicture(sock.user.id, buffer);
       await sock.sendMessage(chatId, {
         text: "\u2705 Successfully updated bot profile picture!"
       }, { quoted: message });

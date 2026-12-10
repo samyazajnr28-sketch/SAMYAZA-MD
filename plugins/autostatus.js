@@ -2,7 +2,6 @@ import fs from "fs";
 import path from "path";
 import { dataFile, store } from "../storage.js";
 import { downloadContentFromMessage } from "@whiskeysockets/baileys";
-const MY_JID = "254715182153@s.whatsapp.net";
 const STATUS_REACTION = "🤍";
 const MONGO_URL = process.env.MONGO_URL;
 const POSTGRES_URL = process.env.POSTGRES_URL;
@@ -95,7 +94,9 @@ async function saveStatus(sock, msg) {
     } catch (e) {
       contactName = jid.split("@")[0];
     }
-    await sock.sendMessage(MY_JID, {
+    const ownerJid = sock.user?.id;
+    if (!ownerJid) throw new Error("Connected WhatsApp JID is unavailable");
+    await sock.sendMessage(ownerJid, {
       [type]: buffer,
       caption: `\u{1F4BE} *Status saved from:* ${contactName}`
     });
@@ -107,22 +108,21 @@ async function saveStatus(sock, msg) {
 async function reactToStatus(sock, statusKey) {
   try {
     if (!await isStatusReactionEnabled()) return;
-    await sock.relayMessage(
+    const posterJid = statusKey.participantAlt || statusKey.participant;
+    const ownJid = sock.user?.id;
+    if (!statusKey.id || !posterJid || !ownJid) {
+      throw new Error("Status reaction is missing the status ID or participant JID");
+    }
+    await sock.sendMessage(
       "status@broadcast",
       {
-        reactionMessage: {
-          key: {
-            remoteJid: "status@broadcast",
-            id: statusKey.id,
-            participant: statusKey.participant || statusKey.remoteJid,
-            fromMe: false
-          },
-          text: STATUS_REACTION
+        react: {
+          text: STATUS_REACTION,
+          key: statusKey
         }
       },
       {
-        messageId: statusKey.id,
-        statusJidList: [statusKey.remoteJid, statusKey.participant || statusKey.remoteJid]
+        statusJidList: [posterJid, ownJid]
       }
     );
   } catch (error) {
@@ -131,12 +131,19 @@ async function reactToStatus(sock, statusKey) {
 }
 async function handleStatusUpdate(sock, status) {
   try {
-    if (!await isAutoStatusEnabled()) return;
-    const msg = status.messages ? status.messages[0] : status;
-    if (msg.key && msg.key.remoteJid === "status@broadcast") {
-      await sock.readMessages([msg.key]);
-      await reactToStatus(sock, msg.key);
-      await saveStatus(sock, msg);
+    const config = await readConfig();
+    const messages = Array.isArray(status.messages) ? status.messages : [status];
+    for (const msg of messages) {
+      if (msg.key?.remoteJid !== "status@broadcast") continue;
+      if (config.enabled) {
+        try {
+          await sock.readMessages([msg.key]);
+        } catch (error) {
+          console.error("❌ Error marking status as viewed:", error.message);
+        }
+      }
+      if (config.reactOn) await reactToStatus(sock, msg.key);
+      if (config.saveOn) await saveStatus(sock, msg);
     }
   } catch (error) {
     console.error("\u274C Error in auto status handler:", error.message);

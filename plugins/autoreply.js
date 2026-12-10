@@ -32,14 +32,38 @@ function loadEnvFile() {
 
 loadEnvFile();
 
-const getGeminiKeys = () => [process.env.GEMINI_API_KEY]
-  .filter(value => typeof value === 'string'
-    && value.trim()
-    && !/^your_.*_here$/i.test(value.trim()));
+function getGeminiKeys() {
+  const numberedKeys = Object.entries(process.env)
+    .filter(([name]) => /^(?:GEMINI|GOOGLE)_API_KEY_\d+$/.test(name))
+    .sort(([first], [second]) =>
+      Number(first.match(/\d+$/)[0]) - Number(second.match(/\d+$/)[0]))
+    .map(([, value]) => value);
+  const configuredValues = [
+    process.env.GEMINI_API_KEYS,
+    process.env.GOOGLE_API_KEYS,
+    ...numberedKeys,
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY
+  ];
+  return [...new Set(configuredValues
+    .filter(value => typeof value === 'string')
+    .flatMap(value => value.split(/[,\s;]+/))
+    .map(value => value.trim())
+    .filter(value => value && !/^your_.*_here$/i.test(value)))];
+}
 let currentKeyIndex = 0;
+let warnedMissingApiKey = false;
 async function getGeminiResponse(userMessage) {
   const keys = getGeminiKeys();
-  if (keys.length === 0) return null;
+  if (keys.length === 0) {
+    if (!warnedMissingApiKey) {
+      console.warn("Auto-reply is enabled, but no Gemini API key is set in the process environment.");
+      warnedMissingApiKey = true;
+    }
+    return null;
+  }
+  warnedMissingApiKey = false;
+  currentKeyIndex %= keys.length;
   const systemPrompt = `
 [IDENTITY]
 You are Samyaza. You are a charismatic, witty, human-like individual. 
@@ -50,6 +74,7 @@ NEVER reveal that you are an AI, a language model, or a bot.
 - Keep replies concise, conversational, funny, and sarcastic.
 - Use emojis naturally.
 [INTERACTION RULES]
+- Lyne is some one special to my heart and you should adrress her with Love(Girlfriend).
 - NEVER use charming words like darling if you are replying to someone you are not sure of the gender.
 - Tone: Be respectful but playful based on these specific relationship dynamics.
 - Use some light insult to the person tagging all people
@@ -67,14 +92,22 @@ NEVER reveal that you are an AI, a language model, or a bot.
           contents: [{ parts: [{ text: `${systemPrompt}
 
 User says: ${userMessage}` }] }]
-        })
+        }),
+        signal: AbortSignal.timeout(20000)
       });
-      if (response.ok) {
-        const data = await response.json();
-        return data.candidates[0].content.parts[0].text;
+      if (!response.ok) {
+        const details = (await response.text()).slice(0, 400);
+        console.error(`Gemini API returned HTTP ${response.status}${details ? `: ${details}` : ''}`);
+        currentKeyIndex = (currentKeyIndex + 1) % keys.length;
+        continue;
       }
+      const data = await response.json();
+      const reply = data.candidates?.[0]?.content?.parts
+        ?.find(part => typeof part.text === 'string')?.text?.trim();
+      if (reply) return reply;
+      console.error(`Gemini API returned no text${data.promptFeedback?.blockReason ? ` (${data.promptFeedback.blockReason})` : ''}.`);
     } catch (e) {
-      console.error(`Error using key ${currentKeyIndex + 1}:`, e);
+      console.error(`Gemini API request failed for configured key ${currentKeyIndex + 1}:`, e.message || e);
     }
     currentKeyIndex = (currentKeyIndex + 1) % keys.length;
   }
@@ -127,8 +160,11 @@ var autoreply_default = {
   async handler(sock, message, args) {
     const sub = args[0]?.toLowerCase();
     isAutoReplyEnabled = sub === "on";
+    const keyMissing = isAutoReplyEnabled && getGeminiKeys().length === 0;
     await sock.sendMessage(message.key.remoteJid, {
-      text: `Samyaza personality mode is now ${isAutoReplyEnabled ? "ACTIVE" : "INACTIVE"}`
+      text: keyMissing
+        ? "Auto-reply is enabled, but no API key was found. Set GEMINI_API_KEYS (comma-separated) or GEMINI_API_KEY in the deployment environment."
+        : `Samyaza personality mode is now ${isAutoReplyEnabled ? "ACTIVE" : "INACTIVE"}`
     }, { quoted: message });
   }
 };

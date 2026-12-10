@@ -47,12 +47,11 @@
 <ol>
   <li>Choose <strong>QR code</strong>, select <strong>Start with QR code</strong>, then scan it from WhatsApp → Linked devices → Link a device. The QR is also printed in the server terminal.</li>
   <li>Or choose <strong>Pairing code</strong>, enter your international phone number, and use the returned code.</li>
-  <li>After WhatsApp connects, copy the generated <code>SESSION_ID</code> and add it as an environment variable on the host running the bot.</li>
 </ol>
 
-<p>When the server is started in an interactive terminal, its operator can also choose QR or phone-number pairing there. A previously linked WhatsApp session reconnects automatically. <strong>Web users do not need to run terminal commands.</strong> The bot owner or server administrator must keep the server online and share its public URL.</p>
+<p>When the server is started in an interactive terminal, its operator can also choose QR or phone-number pairing there. A previously linked WhatsApp session reconnects automatically. If WhatsApp logs out, the bot session stops but the pairing server stays online so it can be linked again. <strong>Web users do not need to run terminal commands.</strong> The bot owner or server administrator must keep the server online and share its public URL.</p>
 
-<p>On the pairing server, set a private <code>SESSION_ID_ACCESS_TOKEN</code> with at least 16 characters; enter it on the pairing page to reveal the ID. Set <code>SESSION_ID</code> in the bot host's environment to that generated value, then restart the bot. The first start imports it into the bot's persistent session storage. Keep the value private: it contains the WhatsApp login credentials and anyone who obtains it may control the linked account. Only use the pairing page over HTTPS and do not paste the ID into public logs, chats, or source code. If the host has persistent storage, later restarts use its updated local session.</p>
+<p>Set <code>AUTH_DIR</code> to a persistent directory outside OneDrive or other sync folders if file locks interfere with credential writes. This directory contains the linked WhatsApp credentials; keep it private.</p>
 
 <p>For HTTPS on a server with certificate files, configure:</p>
 
@@ -76,7 +75,7 @@ WEB_TLS_PFX_PASSWORD=your-pfx-password</code></pre>
 
 <pre><code>BOT_SERVER_URL=https://your-always-on-bot-server.example.com</code></pre>
 
-<p>Deploy the repository to Vercel, then share the generated Vercel URL with users. The pairing backend must stay online while WhatsApp is being linked. After copying the generated <code>SESSION_ID</code> to the bot host, that host imports the session into its own persistent storage.</p>
+<p>Deploy the repository to Vercel, then share the generated Vercel URL with users. The always-on pairing backend must stay online and use persistent storage for WhatsApp credentials.</p>
 
 ## 𐃁 3. AVAILABLE MODES 𐃁
 
@@ -104,7 +103,7 @@ WEB_TLS_PFX_PASSWORD=your-pfx-password</code></pre>
 .autostatus react on
 .autostatus save on</code></pre>
 
-<p>Autostatus can view statuses, react with a white heart 🤍, and save status media when enabled.</p>
+<p>Auto-view, reactions, and saving are controlled separately. Enable <code>.autostatus react on</code> to like statuses with a white heart 🤍; this does not require auto-view to be enabled.</p>
 
 ## 𐃁 6. DEPLOYMENT OPTIONS 𐃁
 
@@ -122,6 +121,14 @@ WEB_TLS_PFX_PASSWORD=your-pfx-password</code></pre>
 <h3>Menu image</h3>
 
 <p>Reply to a JPEG, PNG, or WebP image with <code>.menuimage</code> (or <code>.setmenuimage</code>) to set the image sent with <code>.menu</code>. Only the connected bot owner can change it. Use <code>.menuimage reset</code> to remove the custom image.</p>
+
+<h3>Bot profile image</h3>
+
+<p>Reply to a regular image with <code>.botimage</code> (or <code>.setpp</code>) from the connected bot owner account to update the WhatsApp profile picture.</p>
+
+<h3>Automation API keys</h3>
+
+<p>Set API keys in the deployment platform's environment-variable settings before starting the bot. Auto-reply accepts multiple keys in <code>GEMINI_API_KEYS</code> as a comma- or newline-separated list, or numbered variables such as <code>GEMINI_API_KEY_1</code> and <code>GEMINI_API_KEY_2</code>. It also accepts the single-key variables <code>GEMINI_API_KEY</code> and <code>GOOGLE_API_KEY</code>; failed requests rotate to the next configured key. GIF search reads <code>GIPHY_API_KEY</code>. Keep these keys private and do not commit them to the repository.</p>
 
 <h3>Telegram sticker packs</h3>
 

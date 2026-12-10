@@ -134,9 +134,7 @@ export async function handleMessage({ sock, msg, commands, config, onCommandStar
         ? config.PREFIXES
         : ['.'];
     const prefix = prefixes.find(value => value && body.startsWith(value));
-    if (!prefix) return;
-
-    const input = body.slice(prefix.length).trim();
+    const input = (prefix ? body.slice(prefix.length) : body).trim();
     if (!input) return;
 
     const [requestedName, ...args] = input.split(/\s+/);
@@ -145,7 +143,7 @@ export async function handleMessage({ sock, msg, commands, config, onCommandStar
         || [...commands.values()].find(item =>
             item.aliases?.some(alias => alias.toLowerCase() === commandName)
         );
-    if (!command) return;
+    if (!command || (!prefix && !command.isPrefixless)) return;
 
     const sender = msg.key.participantAlt || msg.key.participant || (msg.key.fromMe ? sock.user?.id : from);
     const normalizeNumber = value => String(value || '')
