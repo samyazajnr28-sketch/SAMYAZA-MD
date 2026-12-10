@@ -51,7 +51,7 @@ var u_pixhost_default = {
       }, { quoted: message });
       fs.unlinkSync(tempPath);
     } catch (error) {
-      console.error("Pixhost Error:", error);
+      console.error("Pixhost Error:", error); 
       await sock.sendMessage(chatId, { text: `\u274C Error: ${error.message}` }, { quoted: message });
     }
   }

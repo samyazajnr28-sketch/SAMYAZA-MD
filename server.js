@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readdir, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,7 @@ import { handleAutotypingForCommand, isAutotypingEnabled } from './plugins/autot
 import { handleAutoReply } from './plugins/autoreply.js';
 import commandHandler from './lib/commandHandler.js';
 import { createPairingWebServer } from './web-server.js';
+import { createSessionId, restoreSessionId } from './lib/session-id.js';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const authDir = path.join(rootDir, 'auth_info');
@@ -128,6 +130,7 @@ let webState = {
     qrAvailable: false,
     qrVersion: 0,
     pairingCode: null,
+    sessionId: null,
     message: 'Starting WhatsApp…'
 };
 let qrImageBuffer;
@@ -170,11 +173,13 @@ const webPage = `<!doctype html>
     <section id="qrPanel" class="panel"><div id="qrMessage">Waiting for a QR code…</div><img id="qr" class="hidden" alt="WhatsApp QR code"></section>
     <section id="pairPanel" class="panel hidden"><form id="pairForm"><label for="phone">Phone number with country code</label><p class="hint">Use digits only or include +, for example +254700000000.</p><input id="phone" name="phone" required minlength="7" maxlength="16" placeholder="+254700000000"><br><br><button type="submit">Get pairing code</button></form><div id="code"></div><p id="pairMessage"></p></section>
     <div class="status" id="status">Connecting…</div>
+    <section id="sessionPanel" class="panel hidden"><p><strong>WhatsApp linked.</strong> Enter the session reveal token configured on this server.</p><form id="sessionForm"><input id="sessionToken" type="password" autocomplete="off" placeholder="SESSION_ID_ACCESS_TOKEN" required><br><br><button type="submit">Reveal SESSION_ID</button></form><p id="sessionMessage"></p><textarea id="sessionId" class="hidden" readonly rows="5" style="width:100%;padding:12px;border-radius:10px;background:#071218;color:inherit;overflow-wrap:anywhere"></textarea><br><br><button id="copySession" class="hidden" type="button">Copy SESSION_ID</button><p class="hint">This value grants access to the linked WhatsApp account. Keep it private.</p></section>
     <p class="hint">On WhatsApp: Linked devices → Link a device, or Link with phone number.</p>
 </main>
 <script>
 const qrPanel = document.querySelector('#qrPanel'), pairPanel = document.querySelector('#pairPanel');
 const qrTab = document.querySelector('#qrTab'), pairTab = document.querySelector('#pairTab');
+let shownQrVersion = 0;
 document.querySelector('#qr').onerror = () => { document.querySelector('#qr').classList.add('hidden'); document.querySelector('#qrMessage').textContent = 'The QR image could not be loaded. Waiting for the next QR code…'; };
 function setTab(tab) {
     const qrActive = tab === 'qr';
@@ -187,10 +192,22 @@ async function refresh() {
     try {
         const state = await (await fetch('/api/status')).json();
         document.querySelector('#status').textContent = state.message || state.status;
+        if (state.qrAvailable && state.qrVersion > shownQrVersion) {
+            setTab('qr');
+            shownQrVersion = state.qrVersion;
+        }
+        const sessionPanel = document.querySelector('#sessionPanel');
+        const sessionAvailable = Boolean(state.sessionIdAvailable);
+        sessionPanel.classList.toggle('hidden', !sessionAvailable);
+        if (!sessionAvailable) {
+            document.querySelector('#sessionId').value = '';
+            document.querySelector('#sessionId').classList.add('hidden');
+            document.querySelector('#copySession').classList.add('hidden');
+        }
         const qr = document.querySelector('#qr');
         if (state.qrAvailable) { qr.src = '/api/qr.png?v=' + state.qrVersion; qr.classList.remove('hidden'); document.querySelector('#qrMessage').textContent = 'Scan this with WhatsApp.'; }
         else { qr.classList.add('hidden'); document.querySelector('#qrMessage').textContent = state.status === 'connected' ? 'WhatsApp is already connected.' : 'Waiting for a QR code…'; }
-        if (state.pairingCode) document.querySelector('#code').textContent = state.pairingCode;
+        document.querySelector('#code').textContent = state.pairingCode || '';
     } catch { document.querySelector('#status').textContent = 'Web server is waiting for the bot…'; }
 }
 document.querySelector('#pairForm').onsubmit = async event => {
@@ -200,6 +217,28 @@ document.querySelector('#pairForm').onsubmit = async event => {
     const result = await response.json();
     message.textContent = result.message || (response.ok ? 'Code generated.' : 'Could not generate a code.');
     if (result.code) document.querySelector('#code').textContent = result.code;
+};
+document.querySelector('#sessionForm').onsubmit = async event => {
+    event.preventDefault();
+    const message = document.querySelector('#sessionMessage');
+    message.textContent = 'Checking access…';
+    const response = await fetch('/api/session-id', {
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: JSON.stringify({ token: document.querySelector('#sessionToken').value })
+    });
+    const result = await response.json();
+    if (!response.ok) { message.textContent = result.message || 'Could not reveal SESSION_ID.'; return; }
+    document.querySelector('#sessionToken').value = '';
+    document.querySelector('#sessionId').value = result.sessionId;
+    document.querySelector('#sessionId').classList.remove('hidden');
+    document.querySelector('#copySession').classList.remove('hidden');
+    message.textContent = 'Copy this value into SESSION_ID on the bot host.';
+};
+document.querySelector('#copySession').onclick = async () => {
+    await navigator.clipboard.writeText(document.querySelector('#sessionId').value);
+    document.querySelector('#copySession').textContent = 'Copied';
+    setTimeout(() => { document.querySelector('#copySession').textContent = 'Copy SESSION_ID'; }, 1800);
 };
 refresh(); setInterval(refresh, 2000);
 const canvas = document.querySelector('#starfield'), ctx = canvas.getContext('2d');
@@ -238,7 +277,10 @@ resizeStars(); addEventListener('resize', resizeStars); requestAnimationFrame(dr
 </script></body></html>`;
 
 function sendJson(response, statusCode, payload) {
-    response.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
+    response.writeHead(statusCode, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store'
+    });
     response.end(JSON.stringify(payload));
 }
 
@@ -249,7 +291,44 @@ const webServer = createServer(async (request, response) => {
         return;
     }
     if (request.method === 'GET' && request.url === '/api/status') {
-        sendJson(response, 200, webState);
+        const { sessionId, ...publicState } = webState;
+        sendJson(response, 200, { ...publicState, sessionIdAvailable: Boolean(sessionId) });
+        return;
+    }
+    if (request.method === 'POST' && request.url === '/api/session-id') {
+        let body = '';
+        for await (const chunk of request) {
+            body += chunk;
+            if (Buffer.byteLength(body) > 16 * 1024) {
+                sendJson(response, 413, { message: 'Request body is too large.' });
+                request.destroy();
+                return;
+            }
+        }
+        const configuredToken = process.env.SESSION_ID_ACCESS_TOKEN || '';
+        let providedToken = '';
+        try {
+            providedToken = String(JSON.parse(body).token || '');
+        } catch {
+            sendJson(response, 400, { message: 'Invalid request body.' });
+            return;
+        }
+        const providedBuffer = Buffer.from(providedToken);
+        const configuredBuffer = Buffer.from(configuredToken);
+        if (configuredBuffer.length < 16) {
+            sendJson(response, 503, { message: 'SESSION_ID_ACCESS_TOKEN must be configured with at least 16 characters.' });
+            return;
+        }
+        if (providedBuffer.length !== configuredBuffer.length
+            || !timingSafeEqual(providedBuffer, configuredBuffer)) {
+            sendJson(response, 403, { message: 'Invalid session reveal token.' });
+            return;
+        }
+        if (!webState.sessionId) {
+            sendJson(response, 404, { message: 'No linked WhatsApp session is available yet.' });
+            return;
+        }
+        sendJson(response, 200, { sessionId: webState.sessionId });
         return;
     }
     if (request.method === 'GET' && request.url?.startsWith('/api/qr.png')) {
@@ -284,7 +363,7 @@ const webServer = createServer(async (request, response) => {
 
             const sessionKey = `account:${phoneNumber}`;
             const sessionDir = path.join(authDir, 'accounts', phoneNumber);
-            webState = { ...webState, pairingCode: null, message: 'Starting a new WhatsApp session…' };
+            webState = { ...webState, pairingCode: null, sessionId: null, message: 'Starting a new WhatsApp session…' };
             const pairingSocket = await startBot(sessionDir, sessionKey, phoneNumber, false);
             const code = await pairingSocket.requestPairingCode(phoneNumber);
             webState = { ...webState, pairingCode: code, message: 'Enter this code in WhatsApp → Linked devices → Link with phone number.' };
@@ -345,7 +424,19 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
 
     if (sessionKey === 'default') socket = sock;
     sessions.set(sessionKey, { sock, phoneNumber: requestedPhone, status: 'connecting' });
-    sock.ev.on('creds.update', saveCreds);
+    const publishSessionId = async () => {
+        try {
+            const sessionId = await createSessionId(sessionDir);
+            webState = { ...webState, sessionId };
+            pairingWebServer?.update({ sessionId });
+        } catch (error) {
+            console.error('Could not generate SESSION_ID:', error);
+        }
+    };
+    sock.ev.on('creds.update', async () => {
+        await saveCreds();
+        if (sock.user) await publishSessionId();
+    });
     sock.ev.on('call', async calls => {
         for (const call of calls) {
             await handleIncomingCall(sock, call);
@@ -356,7 +447,7 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
         if (qr && authOptions.method === 'qr') {
             qrImageBuffer = await QRCode.toBuffer(qr, { type: 'png', width: 360, margin: 2, errorCorrectionLevel: 'M' });
             pairingWebServer?.setQrImage(qrImageBuffer);
-            webState = { ...webState, status: 'qr', qr: true, qrAvailable: true, qrVersion: webState.qrVersion + 1, message: 'Scan the QR code with WhatsApp.' };
+            webState = { ...webState, status: 'qr', qr: true, qrAvailable: true, qrVersion: webState.qrVersion + 1, pairingCode: null, message: 'Scan the QR code with WhatsApp.' };
             pairingWebServer?.update(webState);
             console.log('Scan this QR code with WhatsApp to connect:');
             console.log('On your phone, open Linked devices > Link a device, then scan it.');
@@ -371,7 +462,8 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
             }
             scheduleGroupAdd(session?.phoneNumber || normalizePhone(sock.user?.id));
             qrImageBuffer = undefined;
-            webState = { ...webState, status: 'connected', qr: null, qrAvailable: false, message: 'WhatsApp connected.' };
+            webState = { ...webState, status: 'connected', qr: null, qrAvailable: false, pairingCode: null, message: 'WhatsApp connected.' };
+            await publishSessionId();
             pairingWebServer?.setQrImage(undefined);
             pairingWebServer?.update(webState);
             console.log('SAMYAZA-MD connected.');
@@ -384,33 +476,45 @@ async function startBot(sessionDir = authDir, sessionKey = 'default', requestedP
         if (connection === 'close') {
             const session = sessions.get(sessionKey);
             qrImageBuffer = undefined;
-            webState = { ...webState, status: 'disconnected', qr: null, qrAvailable: false, message: 'WhatsApp disconnected; reconnecting…' };
+            webState = { ...webState, status: 'disconnected', qr: null, qrAvailable: false, pairingCode: null, message: 'WhatsApp disconnected; reconnecting…' };
             pairingWebServer?.setQrImage(undefined);
             pairingWebServer?.update(webState);
             clearInterval(onlinePresenceInterval);
             onlinePresenceInterval = undefined;
             const statusCode = lastDisconnect?.error?.output?.statusCode;
-            if (statusCode === DisconnectReason.loggedOut) {
+            const requiresFreshPairing = [
+                DisconnectReason.loggedOut,
+                DisconnectReason.badSession,
+                DisconnectReason.multideviceMismatch
+            ].includes(statusCode);
+            if (requiresFreshPairing) {
                 sessions.delete(sessionKey);
-                await clearAuthSession(sessionDir, sessionKey);
+                try {
+                    await clearAuthSession(sessionDir, sessionKey);
+                } catch (error) {
+                    console.error('Could not clear the invalid WhatsApp session:', error);
+                    webState = { ...webState, status: 'needs_pairing', message: 'Could not clear the invalid session. Check the server logs.' };
+                    pairingWebServer?.update(webState);
+                    return;
+                }
                 const phoneLabel = requestedPhone ? ` +${requestedPhone}` : '';
-                console.error(`WhatsApp logged out${phoneLabel}. Session credentials were cleared automatically.`);
+                console.error(`WhatsApp session${phoneLabel} is invalid or logged out. Session credentials were cleared.`);
                 webState = {
                     ...webState,
                     status: 'needs_pairing',
                     pairingCode: null,
+                    sessionId: null,
                     message: requestedPhone
-                        ? `Session +${requestedPhone} was logged out and cleared. Request a new pairing code.`
-                        : 'Session was logged out and cleared. A fresh QR code will appear shortly.'
+                        ? `Session +${requestedPhone} needs to be linked again. A fresh QR code will appear shortly.`
+                        : 'Session needs to be linked again. A fresh QR code will appear shortly.'
                 };
+                pairingWebServer?.setQrImage(undefined);
                 pairingWebServer?.update(webState);
-                if (sessionKey === 'default') {
-                    setTimeout(() => {
-                        startBot(sessionDir, sessionKey, null, true).catch(error => {
-                            console.error('Could not restart cleared session:', error);
-                        });
-                    }, 1000);
-                }
+                setTimeout(() => {
+                    startBot(sessionDir, sessionKey, requestedPhone, true).catch(error => {
+                        console.error('Could not restart cleared session:', error);
+                    });
+                }, 1000);
                 return;
             }
 
@@ -478,7 +582,25 @@ const pairingWebServer = createPairingWebServer({
     startBot: (...args) => startBot(...args)
 });
 
-startBot()
+const sessionIdFromEnvironment = process.env.SESSION_ID;
+const defaultSessionDir = sessionIdFromEnvironment
+    ? path.join(authDir, 'portable-session')
+    : authDir;
+
+(async () => {
+    if (sessionIdFromEnvironment) {
+        let hasSavedSession = false;
+        try {
+            hasSavedSession = (await readdir(defaultSessionDir)).includes('creds.json');
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+        }
+        if (!hasSavedSession) {
+            await restoreSessionId(sessionIdFromEnvironment, defaultSessionDir);
+        }
+    }
+    return startBot(defaultSessionDir)
+})()
     .then(async () => {
         const accountsDir = path.join(authDir, 'accounts');
         try {

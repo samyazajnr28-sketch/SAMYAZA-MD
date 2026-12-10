@@ -47,9 +47,12 @@
 <ol>
   <li>Choose <strong>QR code</strong> and scan it from WhatsApp → Linked devices → Link a device.</li>
   <li>Or choose <strong>Pairing code</strong>, enter your international phone number, and use the returned code.</li>
+  <li>After WhatsApp connects, copy the generated <code>SESSION_ID</code> and add it as an environment variable on the host running the bot.</li>
 </ol>
 
 <p><strong>Users do not need to run any terminal commands.</strong> The bot owner or server administrator must keep the server online and share its public URL.</p>
+
+<p>On the pairing server, set a private <code>SESSION_ID_ACCESS_TOKEN</code> with at least 16 characters; enter it on the pairing page to reveal the ID. Set <code>SESSION_ID</code> in the bot host's environment to that generated value, then restart the bot. The first start imports it into the bot's persistent session storage. Keep the value private: it contains the WhatsApp login credentials and anyone who obtains it may control the linked account. Only use the pairing page over HTTPS and do not paste the ID into public logs, chats, or source code. If the host has persistent storage, later restarts use its updated local session.</p>
 
 <p>For HTTPS on a server with certificate files, configure:</p>
 
@@ -73,7 +76,7 @@ WEB_TLS_PFX_PASSWORD=your-pfx-password</code></pre>
 
 <pre><code>BOT_SERVER_URL=https://your-always-on-bot-server.example.com</code></pre>
 
-<p>Deploy the repository to Vercel, then share the generated Vercel URL with users. The WhatsApp bot process and <code>auth_info/</code> must remain on the always-on backend.</p>
+<p>Deploy the repository to Vercel, then share the generated Vercel URL with users. The pairing backend must stay online while WhatsApp is being linked. After copying the generated <code>SESSION_ID</code> to the bot host, that host imports the session into its own persistent storage.</p>
 
 ## 𐃁 3. AVAILABLE MODES 𐃁
 
