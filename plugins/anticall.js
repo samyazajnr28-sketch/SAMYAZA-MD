@@ -6,6 +6,24 @@ const MYSQL_URL = process.env.MYSQL_URL;
 const SQLITE_URL = process.env.DB_URL;
 const HAS_DB = !!(MONGO_URL || POSTGRES_URL || MYSQL_URL || SQLITE_URL);
 const ANTICALL_PATH = "./data/anticall.json";
+const CALL_DEDUPE_TTL_MS = 60_000;
+const handledCalls = new WeakMap();
+
+function isDuplicateCall(sock, callId) {
+  const now = Date.now();
+  let calls = handledCalls.get(sock);
+  if (!calls) {
+    calls = new Map();
+    handledCalls.set(sock, calls);
+  }
+  for (const [id, expiresAt] of calls) {
+    if (expiresAt <= now) calls.delete(id);
+  }
+  if (calls.has(callId)) return true;
+  calls.set(callId, now + CALL_DEDUPE_TTL_MS);
+  return false;
+}
+
 async function readState() {
   try {
     if (HAS_DB) {
@@ -34,8 +52,10 @@ async function writeState(enabled) {
   }
 }
 async function handleIncomingCall(sock, call) {
+  if (call.status !== "offer" || !call.id) return;
   const state = await readState();
   if (!state.enabled) return;
+  if (isDuplicateCall(sock, call.id)) return;
   try {
     await sock.rejectCall(call.id, call.from);
     const warningMessage = `\u{1F6E1}\uFE0F *SYSTEM NOTICE*

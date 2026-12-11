@@ -119,6 +119,10 @@ async function reactToStatus(sock, statusKey) {
         react: {
           text: STATUS_REACTION,
           key: statusKey
+        },
+        association: {
+          type: "STATUS_REACTION",
+          parent: statusKey
         }
       },
       {

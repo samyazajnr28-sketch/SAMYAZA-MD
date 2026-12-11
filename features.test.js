@@ -47,6 +47,14 @@ test("bot image alias, status reactions, GIF search, and autoreply use their con
       "bot@s.whatsapp.net"
     ]);
     assert.equal(statusMessages[0][1].react.text, "🤍");
+    assert.deepEqual(statusMessages[0][1].association, {
+      type: "STATUS_REACTION",
+      parent: {
+        remoteJid: "status@broadcast",
+        participant: "poster@s.whatsapp.net",
+        id: "status-id"
+      }
+    });
 
     let gifRequest;
     axios.get = async (_url, options) => {
