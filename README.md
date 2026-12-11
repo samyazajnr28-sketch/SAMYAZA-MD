@@ -41,7 +41,7 @@
 <p>To link the bot, visit the bot server URL below in your browser:</p>
 
 <p align="center">
-  <a href="http://localhost:3000">🔗 OPEN SAMYAZA-MD BOT SERVER</a>
+  <a href="https://samyaza-md-production.up.railway.app">🔗 OPEN SAMYAZA-MD BOT SERVER</a>
 </p>
 
 <ol>
