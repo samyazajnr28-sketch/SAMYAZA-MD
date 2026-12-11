@@ -1,8 +1,16 @@
 import fs from "fs";
 import path from "path";
 import { dataFile, store } from "../storage.js";
-import { downloadContentFromMessage } from "@whiskeysockets/baileys";
+import {
+  downloadContentFromMessage,
+  generateMessageIDV2,
+  isLidUser,
+  isPnUser,
+  jidNormalizedUser,
+  WAMessageStatus
+} from "@whiskeysockets/baileys";
 const STATUS_REACTION = "🤍";
+const statusReactionAckWatchers = new WeakMap();
 const MONGO_URL = process.env.MONGO_URL;
 const POSTGRES_URL = process.env.POSTGRES_URL;
 const MYSQL_URL = process.env.MYSQL_URL;
@@ -29,7 +37,7 @@ const channelInfo = {
     isForwarded: true,
     forwardedNewsletterMessageInfo: {
       newsletterJid: "120363319098372999@newsletter",
-      newsletterName: "GlobalTechInc",
+      newsletterName: "Samyaza",
       serverMessageId: -1
     }
   }
@@ -74,6 +82,73 @@ async function isStatusSaveEnabled() {
   const config = await readConfig();
   return config.saveOn;
 }
+function normalizeJid(jid) {
+  return typeof jid === "string" && jid ? jidNormalizedUser(jid) : "";
+}
+async function getStatusRecipients(sock, statusKey) {
+  const posterJids = [statusKey.participantAlt, statusKey.participant]
+    .map(normalizeJid)
+    .filter(Boolean);
+  const ownPn = normalizeJid(sock.user?.id || sock.authState?.creds?.me?.id);
+  const ownLid = normalizeJid(sock.user?.lid || sock.authState?.creds?.me?.lid);
+  const lidMapping = sock.signalRepository?.lidMapping;
+
+  if (ownLid && isLidUser(ownLid)) {
+    let posterLid = posterJids.find(isLidUser);
+    if (!posterLid && lidMapping?.getLIDForPN) {
+      for (const jid of posterJids.filter(isPnUser)) {
+        posterLid = normalizeJid(await lidMapping.getLIDForPN(jid));
+        if (posterLid) break;
+      }
+    }
+    if (!posterLid || !isLidUser(posterLid)) {
+      throw new Error("Could not resolve the status poster to a LID for this account");
+    }
+    return [...new Set([posterLid, ownLid])];
+  }
+
+  let posterPn = posterJids.find(isPnUser);
+  if (!posterPn && lidMapping?.getPNForLID) {
+    for (const jid of posterJids.filter(isLidUser)) {
+      posterPn = normalizeJid(await lidMapping.getPNForLID(jid));
+      if (posterPn) break;
+    }
+  }
+  if (!ownPn || !isPnUser(ownPn) || !posterPn || !isPnUser(posterPn)) {
+    throw new Error("Could not resolve status recipients to matching PN addresses");
+  }
+  return [...new Set([posterPn, ownPn])];
+}
+function watchStatusReactionAck(sock, messageId) {
+  if (!sock.ev?.on) return () => {};
+
+  let pending = statusReactionAckWatchers.get(sock);
+  if (!pending) {
+    pending = new Map();
+    statusReactionAckWatchers.set(sock, pending);
+    sock.ev.on("messages.update", updates => {
+      for (const { key, update } of updates || []) {
+        if (key?.remoteJid !== "status@broadcast" || update?.status !== WAMessageStatus.ERROR) continue;
+        const timeout = pending.get(key.id);
+        if (!timeout) continue;
+        clearTimeout(timeout);
+        pending.delete(key.id);
+        console.error(
+          "❌ WhatsApp rejected the status reaction:",
+          update.messageStubParameters?.[0] || "unknown server error"
+        );
+      }
+    });
+  }
+
+  const timeout = setTimeout(() => pending.delete(messageId), 15000);
+  timeout.unref?.();
+  pending.set(messageId, timeout);
+  return () => {
+    clearTimeout(timeout);
+    pending.delete(messageId);
+  };
+}
 async function saveStatus(sock, msg) {
   try {
     if (!await isStatusSaveEnabled()) return;
@@ -108,27 +183,31 @@ async function saveStatus(sock, msg) {
 async function reactToStatus(sock, statusKey) {
   try {
     if (!await isStatusReactionEnabled()) return;
-    const posterJid = statusKey.participantAlt || statusKey.participant;
-    const ownJid = sock.user?.id;
-    if (!statusKey.id || !posterJid || !ownJid) {
+    if (!statusKey.id || statusKey.remoteJid !== "status@broadcast") {
       throw new Error("Status reaction is missing the status ID or participant JID");
     }
-    await sock.sendMessage(
-      "status@broadcast",
-      {
-        react: {
-          text: STATUS_REACTION,
-          key: statusKey
+    const statusJidList = await getStatusRecipients(sock, statusKey);
+    const messageId = generateMessageIDV2(sock.user?.id);
+    const clearAckWatcher = watchStatusReactionAck(sock, messageId);
+    try {
+      await sock.relayMessage(
+        "status@broadcast",
+        {
+          reactionMessage: {
+            key: statusKey,
+            text: STATUS_REACTION,
+            senderTimestampMs: Date.now()
+          }
         },
-        association: {
-          type: "STATUS_REACTION",
-          parent: statusKey
+        {
+          statusJidList,
+          messageId
         }
-      },
-      {
-        statusJidList: [posterJid, ownJid]
-      }
-    );
+      );
+    } catch (error) {
+      clearAckWatcher();
+      throw error;
+    }
   } catch (error) {
     console.error("\u274C Error reacting to status:", error.message);
   }

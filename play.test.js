@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import axios from 'axios';
 
-test('play only sends an MP3 with a verified Creative Commons license', async () => {
+test('play sends cover art and MP3 only for a verified public-domain license', async () => {
     const originalGet = axios.get;
     const requests = [];
     const sentMessages = [];
@@ -16,7 +16,7 @@ test('play only sends an MP3 with a verified Creative Commons license', async ()
                             identifier: 'licensed-track',
                             title: 'Licensed Track',
                             creator: 'Artist',
-                            licenseurl: 'https://creativecommons.org/licenses/by/4.0/'
+                            licenseurl: 'https://creativecommons.org/publicdomain/zero/1.0/'
                         }]
                     }
                 }
@@ -27,9 +27,10 @@ test('play only sends an MP3 with a verified Creative Commons license', async ()
                 metadata: {
                     title: 'Licensed Track',
                     creator: 'Artist',
-                    licenseurl: 'https://creativecommons.org/licenses/by/4.0/'
+                    licenseurl: 'https://creativecommons.org/publicdomain/zero/1.0/'
                 },
                 files: [
+                    { name: '__ia_thumb.jpg', source: 'original', size: '4096' },
                     { name: 'Licensed Track.mp3', source: 'original', size: '1024' },
                     { name: 'oversized.mp3', source: 'original', size: '20000000' }
                 ]
@@ -47,9 +48,14 @@ test('play only sends an MP3 with a verified Creative Commons license', async ()
         }, ['Licensed', 'Track'], { chatId: 'chat@s.whatsapp.net' });
 
         assert.equal(requests.length, 2);
-        assert.match(requests[0].options.params.q, /licenseurl:\*creativecommons\.org\*/);
+        assert.match(requests[0].options.params.q, /publicdomain\/zero\/1\.0/);
         assert.equal(sentMessages.length, 2);
-        assert.match(sentMessages[0][1].text, /creativecommons\.org\/licenses\/by\/4\.0/);
+        assert.equal(
+            sentMessages[0][1].image.url,
+            'https://archive.org/download/licensed-track/__ia_thumb.jpg'
+        );
+        assert.match(sentMessages[0][1].caption, /Licensed Track/);
+        assert.ok(sentMessages[1][1].audio);
         assert.equal(
             sentMessages[1][1].audio.url,
             'https://archive.org/download/licensed-track/Licensed%20Track.mp3'
@@ -68,7 +74,7 @@ test('play skips results that do not have a supported license', async () => {
             response: {
                 docs: [{
                     identifier: 'unlicensed-track',
-                    licenseurl: 'http://example.com/license'
+                    licenseurl: 'https://creativecommons.org/licenses/by/4.0/'
                 }]
             }
         }
@@ -83,7 +89,7 @@ test('play skips results that do not have a supported license', async () => {
         }, ['Unknown'], { chatId: 'chat@s.whatsapp.net' });
 
         assert.equal(sentMessages.length, 1);
-        assert.match(sentMessages[0][1].text, /No downloadable public-domain or Creative Commons MP3/);
+        assert.match(sentMessages[0][1].text, /No downloadable CC0 or public-domain MP3/);
     } finally {
         axios.get = originalGet;
     }

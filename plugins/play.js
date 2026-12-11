@@ -3,14 +3,15 @@ import axios from 'axios';
 const SEARCH_URL = 'https://archive.org/advancedsearch.php';
 const METADATA_URL = 'https://archive.org/metadata';
 const MAX_AUDIO_SIZE = 16 * 1024 * 1024;
-const CC_LICENSE_PATH = /^\/(?:publicdomain\/(?:zero|mark)\/1\.0|licenses\/by(?:-sa|-nc(?:-sa|-nd)?|-nd)?\/(?:1\.0|2\.0|2\.5|3\.0|4\.0))\/?$/;
+const MAX_COVER_SIZE = 5 * 1024 * 1024;
+const PUBLIC_DOMAIN_LICENSE_PATH = /^\/publicdomain\/(?:zero|mark)\/1\.0\/?$/;
 
-function isAllowedLicense(value) {
+function isAttributionFreeLicense(value) {
     try {
         const license = new URL(value);
         return (license.protocol === 'http:' || license.protocol === 'https:')
             && license.hostname === 'creativecommons.org'
-            && CC_LICENSE_PATH.test(license.pathname.toLowerCase());
+            && PUBLIC_DOMAIN_LICENSE_PATH.test(license.pathname.toLowerCase());
     } catch {
         return false;
     }
@@ -30,6 +31,16 @@ function getPlayableFile(files) {
         .sort((a, b) => Number(b.source === 'original') - Number(a.source === 'original'))[0];
 }
 
+function getCoverFile(files) {
+    return (files || [])
+        .filter(file => file?.source !== 'metadata'
+            && typeof file.name === 'string'
+            && /\.(?:jpe?g|png|webp)$/i.test(file.name)
+            && Number(file.size) > 0
+            && Number(file.size) <= MAX_COVER_SIZE)
+        .sort((a, b) => Number(b.name === '__ia_thumb.jpg') - Number(a.name === '__ia_thumb.jpg'))[0];
+}
+
 function sanitizeFileName(value) {
     return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 120) || 'track.mp3';
 }
@@ -43,14 +54,14 @@ export default {
     command: 'play',
     aliases: ['plays', 'music'],
     category: 'download',
-    description: 'Find and download public-domain or Creative Commons music',
+    description: 'Download CC0 or public-domain music',
     usage: '.play <track name>',
     async handler(sock, message, args, context) {
         const chatId = context.chatId || message.key.remoteJid;
         const query = args.join(' ').trim();
         if (!query) {
             return sock.sendMessage(chatId, {
-                text: '🎵 *Licensed Music Search*\n\nUsage: .play <track name>\nSearches Internet Archive for public-domain and Creative Commons MP3s.'
+                text: '🎵 *Licensed Music Search*\n\nUsage: .play <track name>\nSearches Internet Archive for CC0 or public-domain MP3s.'
             }, { quoted: message });
         }
 
@@ -58,8 +69,8 @@ export default {
         try {
             const search = await axios.get(SEARCH_URL, {
                 params: {
-                    q: `mediatype:audio AND title:"${escapeSearchPhrase(query)}" AND licenseurl:*creativecommons.org*`,
-                    'fl[]': ['identifier', 'title', 'creator', 'licenseurl'],
+                    q: `mediatype:audio AND title:"${escapeSearchPhrase(query)}" AND (licenseurl:"http://creativecommons.org/publicdomain/zero/1.0/" OR licenseurl:"https://creativecommons.org/publicdomain/zero/1.0/" OR licenseurl:"http://creativecommons.org/publicdomain/mark/1.0/" OR licenseurl:"https://creativecommons.org/publicdomain/mark/1.0/")`,
+                    'fl[]': ['identifier', 'licenseurl'],
                     rows: 10,
                     page: 1,
                     output: 'json'
@@ -72,7 +83,7 @@ export default {
             }
 
             for (const result of results) {
-                if (!result.identifier || !isAllowedLicense(result.licenseurl)) continue;
+                if (!result.identifier || !isAttributionFreeLicense(result.licenseurl)) continue;
                 const detailsResponse = await axios.get(
                     `${METADATA_URL}/${encodeURIComponent(result.identifier)}`,
                     { timeout: 20000 }
@@ -83,14 +94,14 @@ export default {
                 }
                 const licenseUrl = details?.metadata?.licenseurl;
                 const file = getPlayableFile(details?.files);
-                if (!isAllowedLicense(licenseUrl) || !file) continue;
+                if (!isAttributionFreeLicense(licenseUrl) || !file) continue;
 
                 track = {
                     identifier: result.identifier,
-                    title: details.metadata.title || result.title || query,
-                    creator: details.metadata.creator || result.creator || 'Unknown creator',
-                    licenseUrl,
-                    file
+                    title: details.metadata.title || query,
+                    creator: details.metadata.creator || 'Unknown creator',
+                    file,
+                    cover: getCoverFile(details.files)
                 };
                 break;
             }
@@ -107,14 +118,17 @@ export default {
 
         if (!track) {
             return sock.sendMessage(chatId, {
-                text: '❌ No downloadable public-domain or Creative Commons MP3 found. Try another track title.'
+                text: '❌ No downloadable CC0 or public-domain MP3 found. Try another track title.'
             }, { quoted: message });
         }
 
-        const itemUrl = `https://archive.org/details/${encodeURIComponent(track.identifier)}`;
         const fileName = sanitizeFileName(track.file.name.split('/').pop());
+        const coverUrl = track.cover
+            ? getDownloadUrl(track.identifier, track.cover.name)
+            : `https://archive.org/services/img/${encodeURIComponent(track.identifier)}`;
         await sock.sendMessage(chatId, {
-            text: `🎵 *${track.title}*\nArtist: ${track.creator}\nLicense: ${track.licenseUrl}\nSource: ${itemUrl}`
+            image: { url: coverUrl },
+            caption: `🎵 *${track.title}*\n${track.creator}`
         }, { quoted: message });
         await sock.sendMessage(chatId, {
             audio: { url: getDownloadUrl(track.identifier, track.file.name) },

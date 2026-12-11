@@ -3,8 +3,10 @@ import { test } from "node:test";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
+import { EventEmitter } from "node:events";
 import axios from "axios";
 import store from "./lib/lightweight_store.js";
+import { WAMessageStatus } from "@whiskeysockets/baileys";
 
 test("bot image alias, status reactions, GIF search, and autoreply use their configured flows", async () => {
   const envNames = ["DB_URL", "GEMINI_API_KEY", "GEMINI_API_KEYS", "GIPHY_API_KEY"];
@@ -12,6 +14,7 @@ test("bot image alias, status reactions, GIF search, and autoreply use their con
   const originalGetSetting = store.getSetting;
   const originalAxiosGet = axios.get;
   const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
   const originalPath = process.env.PATH;
   const statusConfig = { enabled: false, reactOn: true, saveOn: false };
   let temporaryPath;
@@ -28,33 +31,51 @@ test("bot image alias, status reactions, GIF search, and autoreply use their con
 
     const autoStatus = (await import("./plugins/autostatus.js")).default;
     const statusMessages = [];
+    const statusEvents = new EventEmitter();
+    const statusErrors = [];
+    console.error = (...args) => { statusErrors.push(args); };
     let readCount = 0;
     await autoStatus.handleStatusUpdate({
-      user: { id: "bot@s.whatsapp.net" },
+      user: { id: "bot@s.whatsapp.net", lid: "bot@lid" },
+      ev: statusEvents,
       readMessages: async () => { readCount += 1; },
-      sendMessage: async (...args) => { statusMessages.push(args); }
+      relayMessage: async (...args) => { statusMessages.push(args); }
     }, {
       key: {
         remoteJid: "status@broadcast",
         participant: "poster@s.whatsapp.net",
+        participantAlt: "poster@lid",
         id: "status-id"
       }
     });
     assert.equal(readCount, 0);
     assert.equal(statusMessages.length, 1);
     assert.deepEqual(statusMessages[0][2].statusJidList, [
-      "poster@s.whatsapp.net",
-      "bot@s.whatsapp.net"
+      "poster@lid",
+      "bot@lid"
     ]);
-    assert.equal(statusMessages[0][1].react.text, "🤍");
-    assert.deepEqual(statusMessages[0][1].association, {
-      type: "STATUS_REACTION",
-      parent: {
-        remoteJid: "status@broadcast",
-        participant: "poster@s.whatsapp.net",
-        id: "status-id"
-      }
+    const reaction = statusMessages[0][1].reactionMessage;
+    assert.deepEqual(reaction.key, {
+      remoteJid: "status@broadcast",
+      participant: "poster@s.whatsapp.net",
+      participantAlt: "poster@lid",
+      id: "status-id"
     });
+    assert.equal(reaction.text, "🤍");
+    assert.ok(Number.isFinite(reaction.senderTimestampMs));
+    statusEvents.emit("messages.update", [{
+      key: {
+        remoteJid: "status@broadcast",
+        id: statusMessages[0][2].messageId
+      },
+      update: {
+        status: WAMessageStatus.ERROR,
+        messageStubParameters: ["479"]
+      }
+    }]);
+    assert.match(statusErrors[0][0], /rejected the status reaction/);
+    assert.equal(statusErrors[0][1], "479");
+    console.error = originalConsoleError;
 
     let gifRequest;
     axios.get = async (_url, options) => {
@@ -131,6 +152,7 @@ test("bot image alias, status reactions, GIF search, and autoreply use their con
     assert.equal(interactionMessages[0][1].mimetype, "image/gif");
     assert.equal(interactionMessages[0][1].document.toString(), "GIF89a");
   } finally {
+    console.error = originalConsoleError;
     store.getSetting = originalGetSetting;
     axios.get = originalAxiosGet;
     globalThis.fetch = originalFetch;
